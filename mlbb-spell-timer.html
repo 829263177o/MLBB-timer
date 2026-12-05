@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MLBB Spell Timer</title>
+<style>
+:root{--bg:#0f1218;--card:#1a1f29;--line:#2c3443;--text:#e8ecf3;--dim:#8d97a8;--ready:#35c76f;--cd:#e5484d;--soon:#f0a92e;--sel:#4c9dff;color-scheme:dark}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--text);font:14px/1.4 system-ui,sans-serif;padding:14px;max-width:1100px;margin:auto}
+kbd{background:#0b0d12;border:1px solid var(--line);border-bottom-width:3px;border-radius:5px;padding:0 7px;font:600 13px ui-monospace,monospace}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+header{display:flex;gap:12px;justify-content:space-between;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+#clock{font:700 22px ui-monospace,monospace}
+#msg{min-height:22px;color:var(--soon);font-weight:600;margin:10px 0}
+#roles{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+@media(max-width:700px){#roles{grid-template-columns:1fr}}
+.role{background:var(--card);border:2px solid var(--line);border-radius:10px;padding:10px;text-align:center}
+.role.sel{border-color:var(--sel);box-shadow:0 0 0 3px #4c9dff44}
+.role h2{font-size:15px;display:flex;justify-content:space-between}
+.spell{cursor:pointer;border-radius:8px;padding:12px 4px;margin:8px 0;background:#232a37}
+.spell b{display:block;font:800 38px ui-monospace,monospace}
+.ready b{color:var(--ready)} .cd{background:#3a1d24} .cd b{color:var(--cd)} .soon b{color:var(--soon)}
+.emb{font-size:12px;color:var(--dim);cursor:pointer;background:none;border:1px solid var(--line);border-radius:5px;padding:2px 6px}
+.emb.on{color:#fff;border-color:var(--sel);background:#22446e}
+.item{display:flex;justify-content:space-between;font-size:12px;color:var(--dim);padding:3px 2px;border-top:1px solid var(--line);cursor:pointer}
+.item.cd{color:var(--cd);font-weight:700;background:none} .item.ready{color:var(--ready)}
+h3{font-size:13px;color:var(--dim);margin:18px 0 8px;text-transform:uppercase;letter-spacing:.06em}
+#board{display:grid;gap:5px;overflow-x:auto}
+.row{display:grid;grid-template-columns:repeat(5,minmax(105px,1fr));gap:5px}
+.row:nth-child(2){padding-left:14px}.row:nth-child(3){padding-left:30px}
+.key{background:var(--card);border:1px solid var(--line);border-radius:7px;padding:6px 8px;font-size:12px}
+.key.item-key{border-color:var(--soon)}
+.key input{width:46px;background:#0b0d12;color:var(--text);border:1px solid var(--line);border-radius:4px;font:12px ui-monospace,monospace;margin-top:4px}
+[data-press]{cursor:pointer;user-select:none}
+#help{margin-top:14px;color:var(--dim)} #help p{margin:3px 0}
+</style>
+</head>
+<body>
+<header>
+  <strong id="phase"></strong>
+  <span id="clock">00:00</span>
+  <span><span data-press="Backquote"><kbd>`</kbd> undo</span> &nbsp; <span data-press="Slash"><kbd>/</kbd> new match</span> &nbsp; <span data-press="ArrowLeft"><kbd>←</kbd></span> <span data-press="ArrowRight"><kbd>→</kbd></span> role</span>
+</header>
+<div id="roles"></div>
+<div id="msg" role="status"></div>
+<h3>Key map (left hand) · cooldowns in seconds, editable</h3>
+<div id="board"></div>
+<div id="help"></div>
+
+<script>
+const ROLES=['EXP','MID','ROAM','JG','GOLD'];
+// key: [name, base cooldown, isItem, emblem applies]
+const DEF={
+ q:['Purify',90],w:['Revitalize',75],e:['Execute',90],r:['Retribution',35],t:['Petrify',75],
+ a:['Aegis',75],s:['Sprint',100],d:['Flameshot',50],f:['Flicker',120],g:['Inspire',75],
+ z:['Immortality',210,true,false],x:['Wind of Nature',90,true,true],c:['Winter Crown',100,true,true],v:['Vengeance',75],b:['Arrival',75]};
+const ITEMS=['z','x','c'];
+const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
+const cfg=Object.assign({pct:12,cds:{}},store.get('mlbb-cfg')||{});
+const fresh=()=>({live:false,start:null,sel:0,pending:null,roles:ROLES.map((n)=>({spell:n==='JG'?'r':null,emb:false,stacks:0,t:{}}))});
+let S=store.get('mlbb-match')||fresh(), history=[];
+S.roles[3].spell??='r';
+const $=id=>document.getElementById(id);
+const base=k=>cfg.cds[k]??DEF[k][1];
+const fmt=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+const say=m=>$('msg').textContent=m;
+const snap=()=>{history.push(JSON.stringify(S));if(history.length>50)history.shift()};
+const reduction=r=>r.emb?cfg.pct+r.stacks:0;
+const duration=(r,k)=>base(k)*(DEF[k][3]===false?1:1-reduction(r)/100);
+const left=(r,k)=>r.t[k]?Math.max(0,Math.ceil((r.t[k]-Date.now())/1000)):null;
+
+function use(i,k){
+  const r=S.roles[i];
+  snap();
+  if(!DEF[k][2]) {r.spell=k;}
+  if(!S.start) S.start=Date.now();
+  S.live=true;
+  r.t[k]=Date.now()+duration(r,k)*1000;
+  S.pending=null;S.sel=i;
+  say(`${ROLES[i]}: ${DEF[k][0]} used, ${Math.ceil(duration(r,k))}s`);
+}
+function assign(i,k){
+  if(DEF[k][2]) return say('Items are not assigned. Press Space, then use them during the match.');
+  snap();S.roles[i].spell=k;
+  say(`${ROLES[i]} = ${DEF[k][0]}`);
+  S.sel=i===2?4:Math.min(i+1,4); // JG is preset, so skip it
+}
+function toggleEmblem(i){snap();const r=S.roles[i];r.emb=!r.emb;say(`${ROLES[i]} cooldown emblem ${r.emb?'ON':'OFF'} (applies from next use)`)}
+function addStack(i){
+  const r=S.roles[i];
+  if(!r.emb) return say(`${ROLES[i]} has no cooldown emblem`);
+  snap();r.stacks=Math.min(8,r.stacks+1);say(`${ROLES[i]} emblem stacks: ${r.stacks} (applies from next use)`);
+}
+function newMatch(){snap();S=fresh();say('New match. Fill spells. ( ` restores the last one )')}
+
+function press(c,shift){
+  let m;
+  const handled=()=>{render();return true};
+  if(c==='ArrowLeft'||c==='ArrowRight'){
+    const d=c==='ArrowRight'?1:-1;
+    const from=S.live?(S.pending??(d>0?-1:0)):S.sel;
+    const i=(from+d+5)%5;
+    S.sel=i; if(S.live) S.pending=i;
+    say(`${ROLES[i]} selected`);return handled();
+  }
+  if(c==='Slash'||c==='NumpadDivide'){newMatch();return handled()}
+  if(c==='Backquote'){if(history.length){S=JSON.parse(history.pop());say('Undone')}return handled()}
+  if(c==='Escape'){S.pending=null;say('');return handled()}
+  if(c==='Space'){
+    if(!S.live){snap();S.live=true;S.pending=null;say('Match mode. Press a role number, then the spell or item key.')}
+    return handled();
+  }
+  if(m=c.match(/^(?:Digit|Numpad)([1-5])$/)){
+    const i=m[1]-1;
+    if(shift){S.live?addStack(i):toggleEmblem(i);return handled()}
+    if(!S.live){S.sel=i;say(`Editing ${ROLES[i]}`)}
+    else if(S.pending===i){
+      const k=S.roles[i].spell;
+      k?use(i,k):say(`${ROLES[i]} has no spell set. Press its spell key.`);
+    } else {S.pending=i;say(`${ROLES[i]} used… press a key (or ${i+1} again for their spell)`)}
+    return handled();
+  }
+  if(m=c.match(/^Key([A-Z])$/)){
+    const k=m[1].toLowerCase();
+    if(!DEF[k]) return;
+    if(!S.live) assign(S.sel,k);
+    else if(S.pending!==null) use(S.pending,k);
+    else if(k==='r') use(3,k); // R alone = JG Retribution
+    else say('Press a role number (1-5) first');
+    return handled();
+  }
+}
+addEventListener('keydown',ev=>{
+  if(ev.target.tagName==='INPUT'||ev.ctrlKey||ev.metaKey||ev.altKey) return;
+  if(ev.repeat) return;
+  if(press(ev.code,ev.shiftKey)) ev.preventDefault();
+});
+// anything marked data-press behaves like that key
+addEventListener('pointerdown',ev=>{
+  const t=ev.target.closest('[data-press]');
+  if(!t||ev.button!==0||ev.target.tagName==='INPUT') return;
+  ev.preventDefault();press(t.dataset.press,'shift' in t.dataset);
+});
+
+function cell(r,i){
+  const k=r.spell, l=k?left(r,k):null;
+  const state=!k?'':l>0?(l<=10?'cd soon':'cd'):'ready';
+  const sel=(S.live?S.pending:S.sel)===i;
+  return `<div class="role ${sel?'sel':''}">
+  <h2 data-press="Digit${i+1}"><kbd>${i+1}</kbd> ${ROLES[i]} <span></span></h2>
+  <div class="spell ${state}" data-use="${i}">
+    <div>${k?DEF[k][0]:'not set'}</div><b>${!k?'—':l>0?fmt(l):'READY'}</b></div>
+  <button class="emb ${r.emb?'on':''}" data-press="Digit${i+1}" data-shift>CD emblem ${r.emb?`-${reduction(r)}%`:'off'}</button>
+  <div style="margin-top:8px">${ITEMS.map(it=>{const x=left(r,it);return `<div class="item ${x===null?'':x>0?'cd':'ready'}" data-item="${i}${it}"><span><kbd>${it.toUpperCase()}</kbd> ${DEF[it][0].split(' ')[0]}</span><span>${x===null?'—':x>0?fmt(x):'READY'}</span></div>`}).join('')}</div>
+  </div>`;
+}
+let last='', lastHelp='';
+function render(){
+  const html=S.roles.map(cell).join('');
+  if(html!==last){$('roles').innerHTML=html;last=html}
+  $('phase').textContent=S.live?'IN MATCH':'SETUP';
+  $('clock').textContent=fmt(S.start?Math.floor((Date.now()-S.start)/1000):0);
+  const help=S.live
+   ?`<p><kbd>2</kbd> <kbd>F</kbd> = Mid used Flicker. <kbd>2</kbd> <kbd>2</kbd> = Mid used their set spell. <kbd>R</kbd> alone = JG used Retribution.</p><p><kbd>Shift</kbd>+<kbd>1–5</kbd> = +1 emblem stack (enemy got a kill or assist, optional). <span data-press="Escape"><kbd>Esc</kbd> cancels a number.</span></p>`
+   :`<p><b>Setup:</b> JG is preset to Retribution. Type 4 spell keys: EXP → MID → ROAM → GOLD. Press <kbd>1–5</kbd> to redo one.</p><p><kbd>Shift</kbd>+<kbd>1–5</kbd> = cooldown emblem on/off. <span data-press="Space"><kbd>Space</kbd> = start match mode.</span></p>`;
+  if(help!==lastHelp){$('help').innerHTML=help;lastHelp=help}
+  store.set('mlbb-match',S);
+}
+// pointerdown, so a click is not lost when the countdown redraws
+$('roles').addEventListener('pointerdown',ev=>{
+  const t=ev.target.closest('[data-use],[data-item]'); if(!t||ev.button!==0) return;
+  if(t.dataset.item) use(+t.dataset.item[0],t.dataset.item[1]);
+  else {const i=+t.dataset.use,k=S.roles[i].spell; if(S.live&&k) use(i,k); else {S.sel=i;say(`${ROLES[i]}: press its spell key`)}}
+  render();
+});
+function board(){
+  $('board').innerHTML=['qwert','asdfg','zxcvb'].map(row=>`<div class="row">${[...row].map(k=>
+    `<div class="key ${DEF[k][2]?'item-key':''}" data-press="Key${k.toUpperCase()}"><kbd>${k.toUpperCase()}</kbd> ${DEF[k][0]}<br><input type="number" min="1" data-k="${k}" value="${base(k)}" aria-label="${DEF[k][0]} cooldown"></div>`).join('')}</div>`).join('')
+    +`<div class="key">Cooldown emblem: <input type="number" min="0" max="50" id="pct" value="${cfg.pct}" aria-label="Emblem reduction percent">% base (+1% per stack, max 8). Not applied to Immortality.</div>`;
+}
+$('board').addEventListener('change',ev=>{
+  const t=ev.target,v=Number(t.value);
+  if(t.id==='pct') cfg.pct=v>=0&&v<=50?v:12;
+  else if(v>0) cfg.cds[t.dataset.k]=v; else delete cfg.cds[t.dataset.k];
+  store.set('mlbb-cfg',cfg);board();render();t.blur();
+});
+$('board').addEventListener('keydown',ev=>{if(ev.key==='Enter')ev.target.blur()});
+board();render();setInterval(render,250);
+</script>
+</body>
+</html>
